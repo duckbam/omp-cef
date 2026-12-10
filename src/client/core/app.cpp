@@ -533,6 +533,10 @@ void App::OnPacketReceived(const NetworkPacket& packet)
 
                 focus_.SetChatInputEnabled(toggle);
             }
+            else if (event.name == CefEvent::Server::SetFocusMoveMode && event.args.size() >= 1)
+            {
+                focus_.SetMoveMode(event.args[0].boolValue);
+            }
             else if (event.name == CefEvent::Server::SetKeyCapture && event.args.size() >= 1)
             {
                 bool enabled = event.args[0].boolValue;
