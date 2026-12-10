@@ -45,6 +45,7 @@ public:
 
     void ClearChat(int playerid);
     void ToggleChatInput(int playerid, bool toggle);
+    void SetFocusMoveMode(int playerid, bool allow_move);
     bool IsChatInputOpen(int playerid);
 
     void SetKeyCapture(int playerid, bool enabled);

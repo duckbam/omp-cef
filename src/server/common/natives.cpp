@@ -115,6 +115,11 @@ PAWN_NATIVE(Natives, CEF_ClearChat, void(int playerid))
     CefApi::Instance()->ClearChat(playerid);
 }
 
+PAWN_NATIVE(Natives, CEF_SetFocusMoveMode, void(int playerid, bool allow_move))
+{
+    CefApi::Instance()->SetFocusMoveMode(playerid, allow_move);
+}
+
 PAWN_NATIVE(Natives, CEF_ToggleChatInput, void(int playerid, bool toggle))
 {
     CefApi::Instance()->ToggleChatInput(playerid, toggle);

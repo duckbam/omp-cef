@@ -278,6 +278,17 @@ void CefApi::ClearChat(int playerid)
     plugin_.SendPacketToPlayer(playerid, PacketType::EmitEvent, event);
 }
 
+void CefApi::SetFocusMoveMode(int playerid, bool allow_move)
+{
+	LOG_DEBUG("SetFocusMoveMode: playerid=%d, allow_move=%d", playerid, allow_move);
+
+	EmitEventPacket event;
+	event.name = CefEvent::Server::SetFocusMoveMode;
+	event.args.emplace_back(allow_move);
+
+	plugin_.SendPacketToPlayer(playerid, PacketType::EmitEvent, event);
+}
+
 void CefApi::ToggleChatInput(int playerid, bool toggle)
 {
 	LOG_DEBUG("ToggleChatInput: playerid=%d, toggle=%d", playerid, toggle);
