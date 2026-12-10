@@ -406,6 +406,19 @@ native CEF_ClearChat(playerid);
 native CEF_ToggleChatInput(playerid, bool:toggle);
 
 /**
+ * While a browser is focused (mouse cursor shown), lets the player keep walking / driving.
+ * Default false: a focused browser locks camera and character controls.
+ * true: only the camera is locked; the game's mouse buttons are cleared every frame so
+ * clicks on the page never shoot or punch. Applies to whichever browser is focused,
+ * so set it right before CEF_FocusBrowser(..., true) and back to false after unfocusing.
+ * Needs a client built with this patch.
+ *
+ * @param playerid     The player ID.
+ * @param allow_move   true = movement allowed, false = controls locked (default).
+ */
+native CEF_SetFocusMoveMode(playerid, bool:allow_move);
+
+/**
  * Returns whether the SA:MP chat input is currently open for a player.
  *
  * Note:
