@@ -28,6 +28,10 @@ public:
     bool IsTextInputFocused(int browserId) const { return input_focused_browser_id_.load() == browserId; }
 
     void RequestResync() { force_resync_.store(true); }
+
+    // true: a focused browser locks only the camera (character can still move) and the game's
+    // mouse buttons are cleared every frame. false (default): camera and controls are locked.
+    void SetMoveMode(bool allow_move) { move_mode_.store(allow_move); force_resync_.store(true); }
 private:
     BrowserManager& manager_;
 
@@ -41,4 +45,5 @@ private:
     std::atomic<bool> chat_input_open_{ false };
 
     std::atomic<bool> force_resync_{ false };
+    std::atomic<bool> move_mode_{ false };
 };

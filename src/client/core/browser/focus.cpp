@@ -3,6 +3,7 @@
 #include <samp/components/game.hpp>
 #include <samp/common.hpp>
 #include <hooks/cursor_hook.hpp>
+#include <game_sa/CPad.h>
 
 void FocusManager::Update()
 {
@@ -17,8 +18,29 @@ void FocusManager::Update()
 
     if (is_cef_focused_now)
     {
-        game->SetCursorMode(CMODE_LOCKCAMANDCONTROL, FALSE);
+        const bool move_mode = move_mode_.load();
+        game->SetCursorMode(move_mode ? CMODE_LOCKCAM : CMODE_LOCKCAMANDCONTROL, FALSE);
         game->ProcessInputEnabling();
+
+        if (move_mode)
+        {
+            // The mouse is read by the game through DirectInput, not through window messages,
+            // so clear the buttons here or a click on the page would fire / punch.
+            CPad::NewMouseControllerState.lmb = 0;
+            CPad::NewMouseControllerState.rmb = 0;
+            CPad::NewMouseControllerState.mmb = 0;
+            CPad::NewMouseControllerState.wheelUp = 0;
+            CPad::NewMouseControllerState.wheelDown = 0;
+            CPad::NewMouseControllerState.bmx1 = 0;
+            CPad::NewMouseControllerState.bmx2 = 0;
+            if (CPad* pad = CPad::GetPad(0))
+            {
+                // Mouse -> pad conversion result: left click = fire, right click = aim.
+                pad->PCTempMouseState.ButtonCircle = 0;
+                pad->PCTempMouseState.RightShoulder1 = 0;
+                pad->PCTempMouseState.ButtonSquare = 0;
+            }
+        }
 
         const cef_cursor_type_t type = manager_.GetCursorType();
         HCURSOR hCursor = nullptr;
