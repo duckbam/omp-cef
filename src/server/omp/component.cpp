@@ -57,6 +57,7 @@ void CefOmpComponent::onLoad(ICore* core)
 {
     core_ = core;
     core_->getPlayers().getPlayerConnectDispatcher().addEventHandler(this);
+    core_->getEventDispatcher().addEventHandler(this);
     setAmxLookups(core_);
 }
 
@@ -166,6 +167,12 @@ IExtension* CefOmpComponent::getExtension(UID id)
     return nullptr;
 }
 
+void CefOmpComponent::onTick(Microseconds elapsed, TimePoint now)
+{
+    if (plugin_)
+        plugin_->ProcessMainThread();
+}
+
 void CefOmpComponent::onAmxLoad(IPawnScript& script) 
 {
     pawn_natives::AmxLoad(script.GetAMX());
@@ -201,5 +208,6 @@ CefOmpComponent::~CefOmpComponent()
     if (core_)
     {
         core_->getPlayers().getPlayerConnectDispatcher().removeEventHandler(this);
+        core_->getEventDispatcher().removeEventHandler(this);
     }
 }

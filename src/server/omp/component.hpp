@@ -9,6 +9,7 @@ struct ICefOmpComponent : IComponent
 };
 
 class CefOmpComponent final : public ICefOmpComponent,
+                              public CoreEventHandler,
                               public PawnEventHandler,
                               public PlayerConnectEventHandler
 {
@@ -27,6 +28,8 @@ public:
     void reset() override;
 
     IExtension* getExtension(UID id) override;
+
+    void onTick(Microseconds elapsed, TimePoint now) override;
 
     void onAmxLoad(IPawnScript& script) override;
     void onAmxUnload(IPawnScript& script) override;
