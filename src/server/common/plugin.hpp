@@ -2,6 +2,10 @@
 
 #include <asio.hpp>
 #include <memory>
+#include <mutex>
+#include <atomic>
+#include <vector>
+#include <thread>
 #include <shared/packet.hpp>
 #include <unordered_map>
 
@@ -56,6 +60,11 @@ public:
 	void SetSpawnScreenState(int playerid, bool visible);
 
 	void OnPacketReceived(const asio::ip::udp::endpoint& from, const char* data, int len);
+
+	// Network thread -> game thread hand-off. Pawn (AMX) and the open.mp API are not thread safe, so the network
+	// thread only queues packets; everything that reaches Pawn runs from ProcessMainThread() on the server tick.
+	void QueuePacket(const asio::ip::udp::endpoint& from, const char* data, int len);
+	void ProcessMainThread();
 
 	void HandleFileRequest(int playerid, const RequestFilesPacket& request);
 	void ProcessFileTransfers();
@@ -113,4 +122,13 @@ private:
 	std::atomic<bool> running_{ false };
 
 	std::unordered_map<std::string, RegisteredEvent> registered_events_;
+
+	struct QueuedPacket
+	{
+		asio::ip::udp::endpoint from;
+		std::vector<char> data;
+	};
+	std::mutex packet_queue_mutex_;
+	std::vector<QueuedPacket> packet_queue_;
+	std::atomic<bool> transfers_due_{ false };
 };

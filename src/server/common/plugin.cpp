@@ -48,12 +48,12 @@ void CefPlugin::Initialize(std::unique_ptr<IPlatformBridge> bridge, uint16_t lis
 			io_context_,
 			[this](const asio::ip::udp::endpoint& from, const char* data, int len)
 			{ 
-				this->OnPacketReceived(from, data, len); 
+				this->QueuePacket(from, data, len); 
 			},
 			[this](uint32_t now_ms)
 			{
 				sessions_->UpdateAllKcpInstances(now_ms);
-				this->ProcessFileTransfers();
+				transfers_due_.store(true, std::memory_order_release);
 			});
 
 		sessions_->SetSender(
@@ -210,6 +210,49 @@ bool CefPlugin::OnDialogResponse(int playerid, int dialogid)
 void CefPlugin::SetSpawnScreenState(int playerid, bool visible)
 {
     player_ui_states_[playerid].spawnScreenVisible = visible;
+}
+
+void CefPlugin::QueuePacket(const asio::ip::udp::endpoint& from, const char* data, int len)
+{
+    if (!data || len <= 0)
+        return;
+
+    std::lock_guard<std::mutex> lock(packet_queue_mutex_);
+    if (packet_queue_.size() > 20000)
+        return;
+
+    packet_queue_.push_back({ from, std::vector<char>(data, data + len) });
+}
+
+void CefPlugin::ProcessMainThread()
+{
+    if (!running_ || !sessions_ || !bridge_)
+        return;
+
+    std::vector<QueuedPacket> batch;
+    {
+        std::lock_guard<std::mutex> lock(packet_queue_mutex_);
+        batch.swap(packet_queue_);
+    }
+
+    for (auto& packet : batch)
+    {
+        try
+        {
+            OnPacketReceived(packet.from, packet.data.data(), static_cast<int>(packet.data.size()));
+        }
+        catch (const std::exception& e)
+        {
+            LOG_ERROR("[Network] handler exception: %s", e.what());
+        }
+        catch (...)
+        {
+            LOG_ERROR("[Network] handler unknown exception");
+        }
+    }
+
+    if (transfers_due_.exchange(false, std::memory_order_acq_rel))
+        ProcessFileTransfers();
 }
 
 void CefPlugin::OnPacketReceived(const asio::ip::udp::endpoint& from, const char* data, int len)
