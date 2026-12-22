@@ -35,6 +35,9 @@ public:
         // Camera heading
         float camera_heading = 0.f;
 
+        // Camera pitch (deg, + = looking up)
+        float camera_pitch = 0.f;
+
         // Flags
         bool in_vehicle = false;
         bool aiming = false;

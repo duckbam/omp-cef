@@ -64,6 +64,7 @@ bool PlayerStats::Equal(const Snapshot& a, const Snapshot& b) noexcept
         && NearlyEqual(a.z, b.z)
         && NearlyEqual(a.heading, b.heading)
         && NearlyEqual(a.camera_heading, b.camera_heading)
+        && NearlyEqual(a.camera_pitch, b.camera_pitch)
         && a.in_vehicle == b.in_vehicle
         && a.aiming == b.aiming
         && a.vehicle_model == b.vehicle_model
@@ -103,6 +104,7 @@ std::string PlayerStats::ToJson(const Snapshot& snapshot)
 
     json["heading"] = snapshot.heading;
     json["camera_heading"] = snapshot.camera_heading;
+    json["camera_pitch"] = snapshot.camera_pitch;
     json["in_vehicle"] = snapshot.in_vehicle;
 
     return json.dump();

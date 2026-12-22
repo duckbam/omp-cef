@@ -1267,6 +1267,42 @@ bool BrowserManager::RenderAll()
         pending_paint.dirty_rects.clear();
     }
 
+    // Draw to the real back buffer with the game's state saved and restored.
+    // Some game effects (heat haze from nitro exhaust) leave an offscreen render
+    // target bound at Present time, which made every browser draw into that
+    // surface instead of the screen. A state block does not capture render
+    // targets, so they are saved/restored explicitly. SetRenderTarget also
+    // resets the viewport to the full back buffer.
+    auto* device = RenderManager::Instance().GetDevice();
+    if (!device)
+        return false;
+
+    IDirect3DStateBlock9* game_state = nullptr;
+    if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &game_state)))
+        game_state = nullptr;
+
+    IDirect3DSurface9* prev_rt = nullptr;
+    IDirect3DSurface9* prev_ds = nullptr;
+    IDirect3DSurface9* back_buffer = nullptr;
+    device->GetRenderTarget(0, &prev_rt);
+    device->GetDepthStencilSurface(&prev_ds);
+    if (SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer)) && back_buffer)
+    {
+        if (prev_rt != back_buffer)
+        {
+            static int s_rt_warned = 0;
+            if (s_rt_warned < 5)
+            {
+                ++s_rt_warned;
+                LOG_WARN("[Render] Render target was not the back buffer before browser draw; drawing to back buffer.");
+            }
+        }
+        device->SetRenderTarget(0, back_buffer);
+        device->SetDepthStencilSurface(nullptr);
+    }
+
+    const bool began_scene = SUCCEEDED(device->BeginScene());
+
     bool any_visible = false;
 
     for (auto& [id, browser] : browsers_)
@@ -1314,6 +1350,24 @@ bool BrowserManager::RenderAll()
             any_visible = true;
             continue;
         }
+    }
+
+    if (began_scene)
+        device->EndScene();
+
+    if (back_buffer)
+    {
+        device->SetRenderTarget(0, prev_rt);
+        device->SetDepthStencilSurface(prev_ds);
+        back_buffer->Release();
+    }
+    if (prev_rt) prev_rt->Release();
+    if (prev_ds) prev_ds->Release();
+
+    if (game_state)
+    {
+        game_state->Apply();
+        game_state->Release();
     }
 
     return any_visible;
@@ -2103,12 +2157,23 @@ void BrowserManager::TickGameData()
 
     // Camera heading (deg)
     {
-        const CVector& fwd = TheCamera.m_mCameraMatrix.at;
+        // m_mCameraMatrix: right = X, up = Y (look direction), at = Z (camera's up vector).
+        // Using 'at' flipped the heading by 180 degrees whenever the camera pitched
+        // above the horizon. Use the look direction, blended with the up vector so the
+        // heading stays stable when looking almost straight up or down.
+        const CVector& fwd = TheCamera.m_mCameraMatrix.up;
+        const CVector& top = TheCamera.m_mCameraMatrix.at;
 
-        float camRad = std::atan2(fwd.x, fwd.y);
+        const float hx = fwd.x - top.x * fwd.z;
+        const float hy = fwd.y - top.y * fwd.z;
+
+        float camRad = std::atan2(hx, hy);
         float camDeg = camRad * (180.0f / 3.14159265f);
 
         current.camera_heading = NormalizeDeg(camDeg);
+
+        const float fz = fwd.z < -1.f ? -1.f : (fwd.z > 1.f ? 1.f : fwd.z);
+        current.camera_pitch = std::asin(fz) * (180.0f / 3.14159265f);
     }
 
     // Aiming
