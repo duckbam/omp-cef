@@ -1,6 +1,8 @@
 #include "manager.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 
 #include <game_sa/CPlayerPed.h>
@@ -20,6 +22,25 @@
 #include "system/gta.hpp"
 #include "samp/components/netgame.hpp"
 #include "game_sa/CSprite.h"
+
+// ---- Diagnostic (temporary): how often the minimap browser's image reaches the screen.
+// Logs one line every 10 s for the first 2 minutes after the browser starts painting.
+//   frames  = game frames (RenderAll calls) while the browser is visible
+//   uploads = frames that put a new image on screen
+//   paints  = images CEF delivered (OnPaint)
+//   merged  = images replaced by a newer one before any frame showed them (never seen)
+namespace {
+    constexpr int kDiagBrowserId = 2020;   // metro-server minimap (MM_BROWSER)
+    std::atomic<uint32_t> g_diag_paints{0}, g_diag_merged{0};
+    uint32_t g_diag_frames = 0, g_diag_uploads = 0, g_diag_lines = 0;
+    uint64_t g_diag_t0 = 0;
+
+    uint64_t DiagNowMs()
+    {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+}
 #include "game_sa/CCamera.h"
 #include "shared/events.hpp"
 #include "utf8.hpp"
@@ -1103,6 +1124,12 @@ void BrowserManager::OnPaint(int id, const void* buffer, int width, int height, 
     auto& pending_paint = pending_[id];
     {
         std::lock_guard<std::mutex> lock(pending_paint.mutex);
+        if (id == kDiagBrowserId)
+        {
+            g_diag_paints.fetch_add(1, std::memory_order_relaxed);
+            if (pending_paint.ready)
+                g_diag_merged.fetch_add(1, std::memory_order_relaxed);
+        }
         const size_t buffer_size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
         const bool use_dirty_rects = instance->mode == RenderMode::Overlay2D && dirtyRects && dirtyRectCount > 0;
         const bool size_changed = pending_paint.width != width || pending_paint.height != height || pending_paint.pixels.size() != buffer_size;
@@ -1226,6 +1253,25 @@ bool BrowserManager::RenderAll()
             continue;
         }
 
+        if (id == kDiagBrowserId && g_diag_lines < 12)
+        {
+            const uint64_t diag_now = DiagNowMs();
+            if (g_diag_t0 == 0)
+                g_diag_t0 = diag_now;
+            ++g_diag_frames;
+            if (diag_now - g_diag_t0 >= 10000)
+            {
+                LOG_INFO("[Diag] minimap 10s: frames {} uploads {} paints {} merged {}",
+                    g_diag_frames, g_diag_uploads,
+                    g_diag_paints.exchange(0, std::memory_order_relaxed),
+                    g_diag_merged.exchange(0, std::memory_order_relaxed));
+                g_diag_frames = 0;
+                g_diag_uploads = 0;
+                g_diag_t0 = diag_now;
+                ++g_diag_lines;
+            }
+        }
+
         auto it = pending_.find(id);
         if (it == pending_.end())
             continue;
@@ -1261,6 +1307,8 @@ bool BrowserManager::RenderAll()
         else
         {
             inst->view.UpdateTexture(pending_paint.pixels.data(), dirty_rects, dirty_rect_count);
+            if (id == kDiagBrowserId)
+                ++g_diag_uploads;
         }
 
         pending_paint.ready = false;
@@ -2071,7 +2119,10 @@ void BrowserManager::TickGameData()
     if (!initialized_ || player_stats_poll_.empty())
         return;
 
-    const uint64_t now = ::GetTickCount64();
+    // GetTickCount64 only advances every ~15.6 ms, so any poll interval below that
+    // was effectively capped at ~64 Hz. Use a steady millisecond clock instead.
+    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 
     PlayerStatsSnapshot current{};
     bool havePlayer = false;
