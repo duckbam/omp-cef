@@ -8,6 +8,7 @@
 #include "browser/manager.hpp"
 #include "hooks/cursor_hook.hpp"
 #include "hooks/hook_manager.hpp"
+#include "hooks/marker_hook.hpp"
 #include "hooks/render_hook.hpp"
 #include "hooks/wndproc.hpp"
 #include "network/network_manager.hpp"
@@ -95,6 +96,7 @@ bool Runtime::Start()
     }
     
     CursorHook::Instance().Initialize(*hooks_);
+    MarkerHook::Initialize(*hooks_);   // hides single-player markers the server cannot remove (LS stadium entrance)
 
     gta_->SetOnHwndFound([this](HWND hwnd) {
         LOG_INFO("[Runtime] HWND callback triggered, finalizing initialization...");
@@ -115,6 +117,7 @@ bool Runtime::Start()
             gta_->PumpMainThreadCallbacks();
 
 		UpdateBrowserDrawState();
+		MarkerHook::Tick();   // hide the LS stadium trophy blip (marker_hook.cpp)
 
         int frames = cursor_recenter_frames_.load(std::memory_order_acquire);
         if (frames > 0)
@@ -348,6 +351,7 @@ void Runtime::Stop()
 		wndproc_.reset();
 	}
 
+	MarkerHook::Shutdown(*hooks_);
 	CursorHook::Instance().Shutdown(*hooks_);
 	RenderManager::Instance().Shutdown();
 
