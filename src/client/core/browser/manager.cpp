@@ -1,6 +1,8 @@
 #include "manager.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 
 #include <game_sa/CPlayerPed.h>
@@ -20,9 +22,29 @@
 #include "system/gta.hpp"
 #include "samp/components/netgame.hpp"
 #include "game_sa/CSprite.h"
+
+// ---- Diagnostic (temporary): how often the minimap browser's image reaches the screen.
+// Logs one line every 10 s for the first 2 minutes after the browser starts painting.
+//   frames  = game frames (RenderAll calls) while the browser is visible
+//   uploads = frames that put a new image on screen
+//   paints  = images CEF delivered (OnPaint)
+//   merged  = images replaced by a newer one before any frame showed them (never seen)
+namespace {
+    constexpr int kDiagBrowserId = 2020;   // metro-server minimap (MM_BROWSER)
+    std::atomic<uint32_t> g_diag_paints{0}, g_diag_merged{0};
+    uint32_t g_diag_frames = 0, g_diag_uploads = 0, g_diag_lines = 0;
+    uint64_t g_diag_t0 = 0;
+
+    uint64_t DiagNowMs()
+    {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+}
 #include "game_sa/CCamera.h"
 #include "shared/events.hpp"
 #include "utf8.hpp"
+#include "ime_state.hpp"
 
 static void ConfigureBrowserSettings(CefBrowserSettings& settings)
 {
@@ -32,6 +54,10 @@ static void ConfigureBrowserSettings(CefBrowserSettings& settings)
     settings.remote_fonts = STATE_ENABLED;
     settings.webgl = STATE_ENABLED;
     settings.tab_to_links = STATE_DISABLED;
+    // CEF delivers OnPaint at most windowless_frame_rate times per second (default 30),
+    // even though begin frames are sent every game frame. That capped every browser
+    // (minimap, HUD, chat) at 30 fps on screen. Raise the cap so paints follow the game.
+    settings.windowless_frame_rate = 240;
 }
 
 static uint32_t GetCefEventFlags()
@@ -566,6 +592,7 @@ void BrowserManager::CreateBrowserInternal(
     instance->url = url;
     instance->client = BrowserClient::Create(id, *this, audio_, focus_, network_);
     instance->controls_chat_input = controls_chat;
+    instance->auto_size = (width <= 0.0f || height <= 0.0f);
 
     browsers_[id] = std::move(instance);
 
@@ -609,6 +636,7 @@ void BrowserManager::CreateBrowserInternal(
         browser_width = std::clamp(browser_width, 1, maxTextureWidth);
         browser_height = std::clamp(browser_height, 1, maxTextureHeight);
         inst->view.Create(browser_width, browser_height);
+        LOG_INFO("[CEF] Browser {} view created {}x{} (auto_size={})", id, browser_width, browser_height, inst->auto_size);
     });
 
     if (focused)
@@ -1100,6 +1128,12 @@ void BrowserManager::OnPaint(int id, const void* buffer, int width, int height, 
     auto& pending_paint = pending_[id];
     {
         std::lock_guard<std::mutex> lock(pending_paint.mutex);
+        if (id == kDiagBrowserId)
+        {
+            g_diag_paints.fetch_add(1, std::memory_order_relaxed);
+            if (pending_paint.ready)
+                g_diag_merged.fetch_add(1, std::memory_order_relaxed);
+        }
         const size_t buffer_size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
         const bool use_dirty_rects = instance->mode == RenderMode::Overlay2D && dirtyRects && dirtyRectCount > 0;
         const bool size_changed = pending_paint.width != width || pending_paint.height != height || pending_paint.pixels.size() != buffer_size;
@@ -1223,6 +1257,25 @@ bool BrowserManager::RenderAll()
             continue;
         }
 
+        if (id == kDiagBrowserId && g_diag_lines < 12)
+        {
+            const uint64_t diag_now = DiagNowMs();
+            if (g_diag_t0 == 0)
+                g_diag_t0 = diag_now;
+            ++g_diag_frames;
+            if (diag_now - g_diag_t0 >= 10000)
+            {
+                LOG_INFO("[Diag] minimap 10s: frames {} uploads {} paints {} merged {}",
+                    g_diag_frames, g_diag_uploads,
+                    g_diag_paints.exchange(0, std::memory_order_relaxed),
+                    g_diag_merged.exchange(0, std::memory_order_relaxed));
+                g_diag_frames = 0;
+                g_diag_uploads = 0;
+                g_diag_t0 = diag_now;
+                ++g_diag_lines;
+            }
+        }
+
         auto it = pending_.find(id);
         if (it == pending_.end())
             continue;
@@ -1258,11 +1311,49 @@ bool BrowserManager::RenderAll()
         else
         {
             inst->view.UpdateTexture(pending_paint.pixels.data(), dirty_rects, dirty_rect_count);
+            if (id == kDiagBrowserId)
+                ++g_diag_uploads;
         }
 
         pending_paint.ready = false;
         pending_paint.dirty_rects.clear();
     }
+
+    // Draw to the real back buffer with the game's state saved and restored.
+    // Some game effects (heat haze from nitro exhaust) leave an offscreen render
+    // target bound at Present time, which made every browser draw into that
+    // surface instead of the screen. A state block does not capture render
+    // targets, so they are saved/restored explicitly. SetRenderTarget also
+    // resets the viewport to the full back buffer.
+    auto* device = RenderManager::Instance().GetDevice();
+    if (!device)
+        return false;
+
+    IDirect3DStateBlock9* game_state = nullptr;
+    if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &game_state)))
+        game_state = nullptr;
+
+    IDirect3DSurface9* prev_rt = nullptr;
+    IDirect3DSurface9* prev_ds = nullptr;
+    IDirect3DSurface9* back_buffer = nullptr;
+    device->GetRenderTarget(0, &prev_rt);
+    device->GetDepthStencilSurface(&prev_ds);
+    if (SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer)) && back_buffer)
+    {
+        if (prev_rt != back_buffer)
+        {
+            static int s_rt_warned = 0;
+            if (s_rt_warned < 5)
+            {
+                ++s_rt_warned;
+                LOG_WARN("[Render] Render target was not the back buffer before browser draw; drawing to back buffer.");
+            }
+        }
+        device->SetRenderTarget(0, back_buffer);
+        device->SetDepthStencilSurface(nullptr);
+    }
+
+    const bool began_scene = SUCCEEDED(device->BeginScene());
 
     bool any_visible = false;
 
@@ -1311,6 +1402,24 @@ bool BrowserManager::RenderAll()
             any_visible = true;
             continue;
         }
+    }
+
+    if (began_scene)
+        device->EndScene();
+
+    if (back_buffer)
+    {
+        device->SetRenderTarget(0, prev_rt);
+        device->SetDepthStencilSurface(prev_ds);
+        back_buffer->Release();
+    }
+    if (prev_rt) prev_rt->Release();
+    if (prev_ds) prev_ds->Release();
+
+    if (game_state)
+    {
+        game_state->Apply();
+        game_state->Release();
     }
 
     return any_visible;
@@ -1709,8 +1818,48 @@ void BrowserManager::OnDeviceReset(IDirect3DDevice9* device)
     // Resume CEF updates
     isCefUpdatesPaused_ = false;
 
+    // The game resolution may have changed with this reset.
+    SyncAutoViewSizes();
+
     // The textures were just recreated empty and CEF only repaints dirty regions.
     ForceRepaintAll();
+}
+
+void BrowserManager::SyncAutoViewSizes()
+{
+    // Switched off while the crash after a resolution change is investigated (log: view resized
+    // 1920x1080 -> 800x600, client gone ~9 s later). Set to true to turn the automatic resize back on.
+    static constexpr bool kEnableAutoViewSync = false;
+    if (!kEnableAutoViewSync)
+        return;
+
+    float sw = 0.0f, sh = 0.0f;
+    if (!RenderManager::Instance().GetScreenSize(sw, sh))
+        return;
+
+    const int w = (int)sw, h = (int)sh;
+    if (w <= 0 || h <= 0)
+        return;
+
+    for (auto& [id, instance] : browsers_)
+    {
+        if (!instance || !instance->auto_size || instance->mode != RenderMode::Overlay2D || instance->closing)
+            continue;
+
+        const auto r = instance->view.rect();
+        if (r.width == w && r.height == h)
+            continue;
+
+        LOG_INFO("[CEF] Browser {} view resized {}x{} -> {}x{}", id, r.width, r.height, w, h);
+        instance->view.Resize(w, h);
+
+        if (instance->browser)
+            if (auto host = instance->browser->GetHost())
+            {
+                host->WasResized();
+                host->Invalidate(PET_VIEW);
+            }
+    }
 }
 
 void BrowserManager::ForceRepaintAll()
@@ -1759,6 +1908,11 @@ LRESULT BrowserManager::OnWndProcMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
     default:
         break;
     }
+
+    // Han/Eng key while the IME is detached (chat closed): the IME can't see it, so remember
+    // the new language ourselves and the chat opens in it.
+    if (msg == WM_KEYDOWN && wParam == VK_HANGUL && !((static_cast<uint32_t>(lParam) >> 30) & 1u))
+        ImeState::ToggleLanguageWhileDetached();
 
     native_ui_message_consumed = escape_menu_.ConsumeWndProcMessage(msg, wParam, lParam) || native_ui_message_consumed;
 
@@ -1927,6 +2081,12 @@ LRESULT BrowserManager::OnWndProcMessage(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
             host->SendKeyEvent(evt);
 
+            // The game must still see key-ups. The matching key-downs (W, Shift, ...) may have
+            // reached the game before the chat opened; if the key-up is swallowed here the game
+            // never learns the key was released and keeps the character running.
+            if (msg == WM_KEYUP)
+                return false;
+
             if (msg != WM_KEYUP)
             {
                 if (wParam == 'T' || wParam == 'F' || wParam == VK_RETURN || wParam == VK_ESCAPE ||
@@ -1963,7 +2123,10 @@ void BrowserManager::TickGameData()
     if (!initialized_ || player_stats_poll_.empty())
         return;
 
-    const uint64_t now = ::GetTickCount64();
+    // GetTickCount64 only advances every ~15.6 ms, so any poll interval below that
+    // was effectively capped at ~64 Hz. Use a steady millisecond clock instead.
+    const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
 
     PlayerStatsSnapshot current{};
     bool havePlayer = false;
@@ -2049,12 +2212,23 @@ void BrowserManager::TickGameData()
 
     // Camera heading (deg)
     {
-        const CVector& fwd = TheCamera.m_mCameraMatrix.at;
+        // m_mCameraMatrix: right = X, up = Y (look direction), at = Z (camera's up vector).
+        // Using 'at' flipped the heading by 180 degrees whenever the camera pitched
+        // above the horizon. Use the look direction, blended with the up vector so the
+        // heading stays stable when looking almost straight up or down.
+        const CVector& fwd = TheCamera.m_mCameraMatrix.up;
+        const CVector& top = TheCamera.m_mCameraMatrix.at;
 
-        float camRad = std::atan2(fwd.x, fwd.y);
+        const float hx = fwd.x - top.x * fwd.z;
+        const float hy = fwd.y - top.y * fwd.z;
+
+        float camRad = std::atan2(hx, hy);
         float camDeg = camRad * (180.0f / 3.14159265f);
 
         current.camera_heading = NormalizeDeg(camDeg);
+
+        const float fz = fwd.z < -1.f ? -1.f : (fwd.z > 1.f ? 1.f : fwd.z);
+        current.camera_pitch = std::asin(fz) * (180.0f / 3.14159265f);
     }
 
     // Aiming
