@@ -54,6 +54,10 @@ static void ConfigureBrowserSettings(CefBrowserSettings& settings)
     settings.remote_fonts = STATE_ENABLED;
     settings.webgl = STATE_ENABLED;
     settings.tab_to_links = STATE_DISABLED;
+    // CEF delivers OnPaint at most windowless_frame_rate times per second (default 30),
+    // even though begin frames are sent every game frame. That capped every browser
+    // (minimap, HUD, chat) at 30 fps on screen. Raise the cap so paints follow the game.
+    settings.windowless_frame_rate = 240;
 }
 
 static uint32_t GetCefEventFlags()
@@ -2169,7 +2173,9 @@ void BrowserManager::TickGameData()
     }
 
     // In vehicle + vehicle info
-    CVehicle* veh = ped->m_pVehicle;
+    // m_pVehicle can still point at the last vehicle after the ped got out
+    // (e.g. warped out when the door was blocked). bInVehicle is the real state.
+    CVehicle* veh = ped->m_nPedFlags.bInVehicle ? ped->m_pVehicle : nullptr;
     current.in_vehicle = (veh != nullptr);
     if (veh)
     {
